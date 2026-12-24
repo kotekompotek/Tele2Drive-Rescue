@@ -51,6 +51,9 @@ It needs the full drive mode (WinFsp) with direct upload. Run it from source as 
 (`npm install`, then `npm start`); the packaged installer has not been tested with this tab.
 `build/shortcuts.ps1` creates Start and Stop shortcuts. Tests: `node test/test-torrents.mjs`.
 
+**A temporary buffer, not an archive.** Telegram can limit an account or remove data at any time. Use this to
+add a seeder for a while, and keep real copies somewhere you control.
+
 Only share what may be shared freely: openly licensed or public domain material.
 
 ---
