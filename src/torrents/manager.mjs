@@ -196,12 +196,14 @@ export class Manager {
     this.checking = true
     this.health.at = Date.now()
     const best = {}
+    const problems = new Set()
     const hashes = this.entries.map((e) => e.item.hash)
     const ask = (announce, infoHash) => new Promise((resolve) => {
-      const timer = setTimeout(resolve, 20000)
+      const timer = setTimeout(() => { problems.add('no answer'); resolve() }, 20000)
       try {
         Tracker.scrape({ announce, infoHash }, (err, data) => {
           clearTimeout(timer)
+          if (err) problems.add(err.message)
           if (!err && data) {
             for (const [h, r] of infoHash.length === 1 ? [[infoHash[0], data]] : Object.entries(data)) {
               if (!r || !Number.isFinite(r.complete)) continue
@@ -212,12 +214,16 @@ export class Manager {
           }
           resolve()
         })
-      } catch { clearTimeout(timer); resolve() }
+      } catch (e) { clearTimeout(timer); problems.add(e.message); resolve() }
     })
     const jobs = []
     for (const t of this.trackers) for (let i = 0; i < hashes.length; i += 50) jobs.push(ask(t, hashes.slice(i, i + 50)))
     await Promise.all(jobs)
     Object.assign(this.health.by, best)
+    if (!Object.keys(best).length) { // nobody answered: ask again in a minute, not in half an hour
+      this.health.at = Date.now() - HEALTH_EVERY + 60000
+      this.log(`Torrents: no seeder counts from the trackers (${[...problems].join('; ') || 'empty answers'})`)
+    }
     this.checking = false
     await this._save('health', this.health)
   }

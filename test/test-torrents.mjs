@@ -106,6 +106,11 @@ try {
   console.log('OK: continued after a restart and finished')
 
   await m.restore({ hash: at.infoHash, out: path.join(tmp, 'out') }).then(() => assert.fail('must refuse the drive itself'), (e) => assert.match(e.message, /обычном диске/))
+  const good = m.trackers
+  m.trackers = ['http://127.0.0.1:9/announce'] // nobody listens there
+  await m.checkHealth()
+  assert.ok(Date.now() - m.health.at > 28 * 60000, 'an unanswered check must be repeated soon')
+  m.trackers = good
   await m.checkHealth()
   assert.ok(item().seeds >= 1, 'seeders from the tracker')
 
