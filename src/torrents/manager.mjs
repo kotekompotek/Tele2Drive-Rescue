@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import WebTorrent from 'webtorrent'
 import Tracker from 'bittorrent-tracker'
+import parseTorrent from 'parse-torrent'
 import { Job, restore } from './engine.mjs'
 import { describe, findMagnets } from './links.mjs'
 
@@ -19,6 +20,29 @@ async function readJson (file, fallback) {
   try { return JSON.parse(await fsp.readFile(file, 'utf8')) } catch (e) { if (e.code === 'ENOENT') return fallback; throw e }
 }
 
+// Seeder counts from one tracker: { found: { hash: { seeds, leech } }, error }
+// A tracker answers with zeros for torrents it has never seen; those are left out, unknown is not "no seeders".
+export function scrape (announce, hashes) {
+  return new Promise((resolve) => {
+    const finish = (error, found = {}) => { clearTimeout(timer); resolve({ found, error }) }
+    const timer = setTimeout(() => finish('no answer'), 20000)
+    try {
+      // the library sends UDP hashes as they are, so they must be binary there; for HTTP it converts them itself
+      const infoHash = announce.startsWith('udp') ? hashes.map((h) => Buffer.from(h, 'hex')) : hashes
+      Tracker.scrape({ announce, infoHash }, (err, data) => {
+        if (err) return finish(err.message)
+        const found = {}
+        for (const [h, r] of hashes.length === 1 ? [[hashes[0], data]] : Object.entries(data || {})) {
+          if (!hashes.includes(h) || !r || !Number.isFinite(r.complete)) continue
+          if (!(r.complete || r.incomplete || r.downloaded)) continue
+          found[h] = { seeds: r.complete, leech: r.incomplete || 0 }
+        }
+        finish(null, found)
+      })
+    } catch (e) { finish(e.message) }
+  })
+}
+
 export class Manager {
   constructor ({ dir, log = () => {}, clientOpts = {}, jobOpts = {}, trackers = TRACKERS }) {
     Object.assign(this, { dir, log, clientOpts, jobOpts, trackers })
@@ -26,7 +50,7 @@ export class Manager {
     this.entries = []
     this.settings = { ...DEFAULTS }
     this.stats = { uploaded: 0, downloaded: 0, since: today(), days: {}, by: {} }
-    this.health = { at: 0, by: {} }
+    this.health = { v: 2, at: 0, by: {} }
     this.drive = null
     this.net = { state: 'unknown', name: '' }
     this.allowed = null // network the user allowed for this session although it is metered
@@ -52,7 +76,8 @@ export class Manager {
     if (importDir && !(await readJson(this._file('list'), null))) await this._import(importDir)
     this.settings = { ...DEFAULTS, ...(await readJson(this._file('settings'), {})) }
     this.stats = { ...this.stats, ...(await readJson(this._file('stats'), {})) }
-    this.health = { ...this.health, ...(await readJson(this._file('health'), {})) }
+    const health = await readJson(this._file('health'), {})
+    if (health.v === this.health.v) this.health = health // counts from older versions were wrong
     if (!Object.keys(this.health.by).length) this.health.at = 0 // nothing known yet: ask right away
     for (const item of await readJson(this._file('list'), [])) this.entries.push(await this._entry(item))
     this.timer = setInterval(() => this._tick(), 1000)
@@ -198,28 +223,29 @@ export class Manager {
     this.health.at = Date.now()
     const best = {}
     const problems = new Set()
-    const hashes = this.entries.map((e) => e.item.hash)
-    const ask = (announce, infoHash) => new Promise((resolve) => {
-      const timer = setTimeout(() => { problems.add('no answer'); resolve() }, 20000)
-      try {
-        Tracker.scrape({ announce, infoHash }, (err, data) => {
-          clearTimeout(timer)
-          if (err) problems.add(err.message)
-          if (!err && data) {
-            for (const [h, r] of infoHash.length === 1 ? [[infoHash[0], data]] : Object.entries(data)) {
-              if (!r || !Number.isFinite(r.complete)) continue
-              const b = (best[h] ||= { seeds: 0, leech: 0 })
-              b.seeds = Math.max(b.seeds, r.complete)
-              b.leech = Math.max(b.leech, r.incomplete || 0)
-            }
-          }
-          resolve()
-        })
-      } catch (e) { clearTimeout(timer); problems.add(e.message); resolve() }
-    })
+    // the common trackers plus the ones each torrent names itself
+    const plan = new Map(this.trackers.map((t) => [t, new Set(this.entries.map((e) => e.item.hash))]))
+    for (const e of this.entries) {
+      const p = await parseTorrent(e.job.meta || e.item.magnet).catch(() => null)
+      for (const t of (p && p.announce) || []) {
+        if (!/^(udp|https?):/.test(t)) continue
+        if (!plan.has(t)) plan.set(t, new Set())
+        plan.get(t).add(e.item.hash)
+      }
+    }
     const jobs = []
-    for (const t of this.trackers) for (let i = 0; i < hashes.length; i += 50) jobs.push(ask(t, hashes.slice(i, i + 50)))
-    await Promise.all(jobs)
+    for (const [t, set] of [...plan].slice(0, 40)) {
+      const all = [...set]
+      for (let i = 0; i < all.length; i += 50) jobs.push(scrape(t, all.slice(i, i + 50)))
+    }
+    for (const r of await Promise.all(jobs)) {
+      if (r.error) problems.add(r.error)
+      for (const [h, v] of Object.entries(r.found)) {
+        const b = (best[h] ||= { seeds: 0, leech: 0 })
+        b.seeds = Math.max(b.seeds, v.seeds)
+        b.leech = Math.max(b.leech, v.leech)
+      }
+    }
     Object.assign(this.health.by, best)
     if (!Object.keys(best).length) { // nobody answered: ask again in a minute, not in half an hour
       this.health.at = Date.now() - HEALTH_EVERY + 60000

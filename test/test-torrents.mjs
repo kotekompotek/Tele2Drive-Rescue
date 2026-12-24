@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import assert from 'node:assert/strict'
 import WebTorrent from 'webtorrent'
 import { Server } from 'bittorrent-tracker'
-import { Manager } from '../src/torrents/manager.mjs'
+import { Manager, scrape } from '../src/torrents/manager.mjs'
 import { MB } from '../src/torrents/engine.mjs'
 import { parseLine } from '../src/torrents/network.mjs'
 
@@ -35,8 +35,8 @@ try {
   assert.equal(parseLine('error').state, 'unknown')
   console.log('OK: network state')
 
-  const tracker = new Server({ udp: false, ws: false, http: true, stats: false })
-  await new Promise((resolve) => tracker.listen(0, '127.0.0.1', resolve))
+  const tracker = new Server({ udp: true, ws: false, http: true, stats: false })
+  await new Promise((resolve) => tracker.listen(0, { http: '127.0.0.1', udp: '127.0.0.1', udp6: '::1' }, resolve))
   const announce = `http://127.0.0.1:${tracker.http.address().port}/announce`
 
   const src = path.join(tmp, 'src', 'set')
@@ -108,11 +108,23 @@ try {
   await m.restore({ hash: at.infoHash, out: path.join(tmp, 'out') }).then(() => assert.fail('must refuse the drive itself'), (e) => assert.match(e.message, /обычном диске/))
   const good = m.trackers
   m.trackers = ['http://127.0.0.1:9/announce'] // nobody listens there
+  const e0 = m.entries[0]
+  const own = [e0.job.meta, e0.item.magnet] // the torrent names a working tracker too: hide it
+  e0.job.meta = null
+  e0.item.magnet = 'magnet:?xt=urn:btih:' + at.infoHash
   await m.checkHealth()
   assert.ok(Date.now() - m.health.at > 28 * 60000, 'an unanswered check must be repeated soon')
   m.trackers = good
+  ;[e0.job.meta, e0.item.magnet] = own
   await m.checkHealth()
   assert.ok(item().seeds >= 1, 'seeders from the tracker')
+  const unknown = 'ab'.repeat(20)
+  const udp = `udp://127.0.0.1:${tracker.udp.address().port}/announce`
+  for (const t of [udp, announce]) for (const list of [[at.infoHash], [at.infoHash, unknown]]) {
+    const r = await scrape(t, list)
+    assert.ok(r.found[at.infoHash] && r.found[at.infoHash].seeds >= 1, `${t} ${JSON.stringify(r)}`)
+    assert.equal(r.found[unknown], undefined, 'an unknown torrent has no count')
+  }
 
   // the source disappears: a stranger gets everything from the drive copy, and it is counted
   await new Promise((resolve) => A.destroy(resolve))
