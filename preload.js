@@ -41,5 +41,7 @@ contextBridge.exposeInMainWorld('api', {
   verificarAtualizacao: call('verificarAtualizacao'),
   ignorarAtualizacao: call('ignorarAtualizacao'),
   abrirAtualizacao: call('abrirAtualizacao'),
+  torrents: call('torrents'),
+  aoTorrents: (fn) => ipcRenderer.on('torrents', (_e, s) => fn(s)),
   aoMudarEstado: (fn) => ipcRenderer.on('estado', (_e, s) => fn(s)),
 });

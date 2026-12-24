@@ -25,5 +25,9 @@ api.__setEstado = (s) => { estadoAtual = s; };
 api.__setResposta = (canal, r) => { respostas[canal] = r; };
 api.aoMudarEstado = () => {};
 api.aoErro = () => {};
+api.torrents = async (...a) => { chamadas.push({ canal: 'torrents', args: a }); return respostas['torrents:' + a[0]] || { ok: true, data: null }; };
+let aoTorrents = () => {};
+api.aoTorrents = (fn) => { aoTorrents = fn; };
+api.__torrents = (s) => aoTorrents(s);
 
 contextBridge.exposeInMainWorld('api', api);

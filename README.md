@@ -28,6 +28,33 @@
 
 ---
 
+## Added in this fork: support for dying torrents
+
+> [!NOTE]
+> **Tele2Drive-Rescue** is an unofficial personal modification of
+> [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive), itself a fork of
+> [Xerife TeleDisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**. It is not
+> the original program and is not affiliated with either author or with Telegram. Same license terms.
+
+The new **Раздачи** tab (in Russian) keeps rarely seeded torrents on the Telegram drive and seeds them
+straight from there, without keeping the content on the PC's own disk.
+
+- **Stored in blocks.** Content goes to the drive in 32 MB blocks, so an interrupted transfer continues
+  from the last finished block. Pieces are read back from Telegram only when a peer asks for them.
+- **Batch adding.** Paste any number of magnet links, or drop `.torrent` and `.txt` files.
+- **Contribution statistics.** Uploaded total, a 14-day chart, data preserved, seeder counts from trackers.
+- **Metered networks.** All torrent traffic stops by default on connections Windows marks as metered.
+  Exceptions can be made per network.
+- **Restore.** A finished torrent can be saved back to a normal folder, with every hash checked.
+
+It needs the full drive mode (WinFsp) with direct upload. Run it from source as described below
+(`npm install`, then `npm start`); the packaged installer has not been tested with this tab.
+`build/shortcuts.ps1` creates Start and Stop shortcuts. Tests: `node test/test-torrents.mjs`.
+
+Only share what may be shared freely: openly licensed or public domain material.
+
+---
+
 ## What it is
 
 Tele2Drive mounts Telegram as a **disk drive** on Windows. After signing in, a drive letter

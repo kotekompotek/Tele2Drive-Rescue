@@ -68,7 +68,7 @@ function render(s) {
     $('passoTel').classList.toggle('oculto', formChave || !(inicio && aba === 'tel'));
     $('passoCod').classList.toggle('oculto', s.status !== 'aguardando-codigo');
     $('passoSenha').classList.toggle('oculto', s.status !== 'aguardando-senha');
-    document.querySelectorAll('.aba').forEach((x) => x.classList.toggle('ativo', x.dataset.aba === aba));
+    document.querySelectorAll('.aba[data-aba]').forEach((x) => x.classList.toggle('ativo', x.dataset.aba === aba));
     if (s.qr) { $('qrImg').src = s.qr.dataUrl; $('qrCarregando').classList.add('oculto'); }
     else { $('qrImg').removeAttribute('src'); $('qrCarregando').classList.remove('oculto'); }
     // QR Code starts by itself, no clicking needed
@@ -76,7 +76,7 @@ function render(s) {
     if (s.status === 'aguardando-qr') qrPedido = true;
   } else {
     qrPedido = false;
-    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
+    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro', torrents: 'telaTorrents' }[telaAtual]);
     renderSync(s.sync);
   }
 
@@ -154,9 +154,9 @@ function normalizaTelefone(p) {
 
 const previa = () => { const v = $('tel').value.trim(); const n = normalizaTelefone(v); $('telPrevia').textContent = v ? (n ? 'The code will be sent to: ' + n : 'Incomplete number: include the country code, e.g. +1 555 000 0000.') : ''; };
 $('tel').addEventListener('input', previa);
-document.querySelectorAll('.aba').forEach((b) => b.addEventListener('click', () => {
+document.querySelectorAll('.aba[data-aba]').forEach((b) => b.addEventListener('click', () => {
   aba = b.dataset.aba;
-  document.querySelectorAll('.aba').forEach((x) => x.classList.toggle('ativo', x === b));
+  document.querySelectorAll('.aba[data-aba]').forEach((x) => x.classList.toggle('ativo', x === b));
   if (aba === 'tel') { api.qrCancelar(); setTimeout(() => $('tel').focus(), 50); }
   else qrPedido = false; // generates the QR again
   if (estado) render(estado);

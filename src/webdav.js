@@ -203,6 +203,7 @@ class DriveServer {
     if (req.method === 'HEAD' || size === 0) return res.end();
 
     const t = this._track('baixando', baseOf(node.path), end - start + 1);
+    t.path = node.path;
     let aborted = false;
     res.on('close', () => { aborted = true; });
     try {

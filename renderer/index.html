@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tele2Drive</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="torrents.css">
 </head>
 <body>
 <header class="topo">
@@ -15,6 +16,7 @@
   </div>
   <nav>
     <button class="nav ativo" data-tela="unidade">Drive</button>
+    <button class="nav" data-tela="torrents">Раздачи</button>
     <button class="nav" data-tela="sync">Sync</button>
     <button class="nav" data-tela="opcoes">Options</button>
     <button class="nav" data-tela="registro">Log</button>
@@ -118,6 +120,96 @@
       <span>The <b>WinFsp</b> component is missing: without it the drive only accepts files up to 50 MB. It ships with Tele2Drive, just install it (Windows will ask for permission).</span>
       <button class="prim" id="btWinfsp">Install WinFsp</button>
     </div>
+  </section>
+
+  <!-- Torrent support (this fork): renderer/torrents.js -->
+  <section id="telaTorrents" class="tela tor oculto">
+    <div class="tor-topo">
+      <div>
+        <h1>Поддержка <span class="neon">умирающих раздач</span></h1>
+        <p class="sub">Редкие раздачи хранятся в вашем Telegram и отдаются людям прямо оттуда. Место на диске компьютера не тратится.</p>
+      </div>
+      <div class="tor-botoes">
+        <button class="prim" id="torAdd"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Добавить раздачи</button>
+        <button class="sec" id="torPause"></button>
+      </div>
+    </div>
+
+    <div class="tor-estado" id="torEstado" role="status">
+      <span class="tor-ponto" aria-hidden="true"></span>
+      <div><b id="torEstadoTitulo">Запускаем…</b><small id="torEstadoTexto"></small></div>
+      <span class="tor-rede oculto" id="torRede"><button class="prim" id="torConfiar">Всегда работать в этой сети</button><button class="sec" id="torPermitir">Только сейчас</button></span>
+    </div>
+
+    <div class="tor-vklad">
+      <div class="cartao tor-nivel">
+        <div class="tor-anel">
+          <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="trilho" cx="60" cy="60" r="52"/><circle class="valor" id="torAnel" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="0 100"/></svg>
+          <div><b id="torDado">0 Б</b><small>отдано людям</small></div>
+        </div>
+        <div class="tor-nivel-info">
+          <small>Ваш вклад</small>
+          <h2 id="torNivel">Росток</h2>
+          <p class="dica" id="torProximo"></p>
+          <p class="dica" id="torDesde"></p>
+        </div>
+      </div>
+      <div class="cartao tor-grafico">
+        <div class="tor-linha"><h2>Отдано за 14 дней</h2><small id="torSemana"></small></div>
+        <div class="tor-barras" id="torBarras"></div>
+        <details><summary>Показать таблицей</summary><table class="tor-tabela"><thead><tr><th>День</th><th>Отдано</th></tr></thead><tbody id="torTabela"></tbody></table></details>
+      </div>
+    </div>
+
+    <div class="grade">
+      <div class="numero"><b id="torSalvas">0</b><span id="torSalvasTxt">раздач сохранено</span></div>
+      <div class="numero"><b id="torRaras">0</b><span>держатся почти на вас (до 2 сидов)</span></div>
+      <div class="numero"><b id="torVolume">0 Б</b><span id="torVolumeTxt">в Telegram</span></div>
+      <div class="numero"><b id="torVel">0 Б/с</b><span id="torVelTxt">отдача сейчас</span></div>
+    </div>
+
+    <div class="cartao">
+      <div class="tor-linha tor-filtros">
+        <div class="abas" id="torFiltros" role="group" aria-label="Показать раздачи">
+          <button class="aba ativo" data-f="all">Все</button>
+          <button class="aba" data-f="active">Загружаются</button>
+          <button class="aba" data-f="seeding">Помогаем</button>
+          <button class="aba" data-f="rare">Под угрозой</button>
+          <button class="aba" data-f="stopped">Стоят</button>
+        </div>
+        <input id="torBusca" placeholder="Найти раздачу…" spellcheck="false" aria-label="Найти раздачу">
+      </div>
+      <div class="tor-lista" id="torLista"></div>
+      <p class="vazio oculto" id="torVazio"></p>
+    </div>
+
+    <div class="cartao">
+      <h2>Настройки</h2>
+      <label class="chave"><input type="checkbox" id="torLimitada" checked><span><b>Останавливать в сетях с лимитным подключением</b><br><small class="dica">Мобильный интернет, роуминг и сети, которые в Windows отмечены как лимитные. Загрузка и раздача продолжатся сами, когда сеть сменится.</small></span></label>
+      <div class="tor-redes oculto" id="torRedes"><span>Сети-исключения:</span></div>
+      <div class="linha">
+        <label>Загружать одновременно<select id="torParalelo"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+        <label>Скорость отдачи<select id="torUp"><option value="0">Без ограничений</option><option value="256">до 256 КБ/с</option><option value="512">до 512 КБ/с</option><option value="1024">до 1 МБ/с</option><option value="5120">до 5 МБ/с</option></select></label>
+        <label>Скорость загрузки<select id="torDown"><option value="0">Без ограничений</option><option value="256">до 256 КБ/с</option><option value="512">до 512 КБ/с</option><option value="1024">до 1 МБ/с</option><option value="5120">до 5 МБ/с</option></select></label>
+      </div>
+      <p class="dica">Добавляйте только то, что можно свободно распространять: материалы с открытой лицензией или из общественного достояния.</p>
+    </div>
+
+    <dialog id="torDialogo" class="tor-dialogo" aria-labelledby="torDialogoTitulo">
+      <h2 id="torDialogoTitulo">Добавить раздачи</h2>
+      <p class="dica">Вставьте сколько угодно magnet-ссылок, даже слипшихся в одну строку, или перетащите сюда файлы .torrent и .txt со ссылками.</p>
+      <div class="tor-solta" id="torSolta">
+        <textarea id="torTexto" rows="7" placeholder="magnet:?xt=urn:btih:…" spellcheck="false" aria-label="Magnet-ссылки"></textarea>
+        <div class="tor-arquivos" id="torArquivos"></div>
+      </div>
+      <input type="file" id="torArquivo" multiple accept=".torrent,.txt" class="oculto">
+      <div class="tor-resumo" id="torResumo" role="status"></div>
+      <div class="acoes">
+        <button class="prim" id="torConfirmar" disabled>Добавить</button>
+        <button class="sec" id="torEscolher">Выбрать файлы…</button>
+        <button class="sec" id="torCancelar">Отмена</button>
+      </div>
+    </dialog>
   </section>
 
   <section id="telaSync" class="tela oculto">
@@ -262,9 +354,10 @@
 </main>
 
 <footer class="rodape">
-  <span>Modified by <b>dimzfrantic</b> · Based on Xerife TeleDisco</span>
+  <span>Modified by <b>dimzfrantic</b> · Based on Xerife TeleDisco by Xerife Tech · личный форк с поддержкой раздач</span>
   <span id="versaoApp">v0.11.1</span>
 </footer>
 <script type="module" src="app.js"></script>
+<script type="module" src="torrents.js"></script>
 </body>
 </html>

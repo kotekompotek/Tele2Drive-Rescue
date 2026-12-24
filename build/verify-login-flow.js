@@ -110,7 +110,7 @@ app.whenReady().then(async () => {
     publicFirstRun: { navHidden: true, setupMode: true, keyForm: true, qrHidden: true, tabsHidden: true, changeKeyHidden: true, loginScreen: true },
     publicWithKey: { navHidden: true, setupMode: false, keyFormHidden: true, qr: true, tabs: true, changeKey: true },
     personalFirstRun: { navHidden: true, qr: true, changeKeyHidden: true, setupMode: false },
-    signedIn: { nav: true, navButtons: ['Drive', 'Sync', 'Options', 'Log'], driveScreen: true, setupMode: false },
+    signedIn: { nav: true, navButtons: ['Drive', 'Раздачи', 'Sync', 'Options', 'Log'], driveScreen: true, setupMode: false },
     changeKey: { keyForm: true, qrHidden: true, cancelVisible: true, changeKeyHidden: true },
     badKey: { erroVisivel: true, erroMencionaApiId: true, formMasih: true, qrHidden: true, campoPreservado: true },
   };

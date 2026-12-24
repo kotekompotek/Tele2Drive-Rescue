@@ -8,8 +8,8 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-cancel.js && node test/test-drive.js",
-    "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js",
+    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-cancel.js && node test/test-torrents.mjs && node test/test-torrents.mjs many && node test/test-drive.js",
+    "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js && electron build/verify-torrents-tab.js",
     "dist": "npm run dist:personal && npm run dist:public",
     "clean": "node build/limpar.js",
     "dist:personal": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js && node build/limpar.js",
@@ -65,11 +65,17 @@
   },
   "dependencies": {
     "big-integer": "^1.6.52",
+    "bittorrent-tracker": "^11.2.3",
+    "parse-torrent": "^11.0.24",
     "qrcode": "^1.5.4",
-    "telegram": "^2.26.22"
+    "telegram": "^2.26.22",
+    "webtorrent": "^3.0.21"
   },
   "devDependencies": {
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "node-datachannel@0.32.3": true
   }
 }

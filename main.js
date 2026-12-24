@@ -8,6 +8,7 @@ const { validarChave } = require('./src/telegram');
 const { spawn } = require('child_process');
 const { winfspInstalled } = require('./src/mount');
 const atualizacao = require('./src/atualizacao');
+const { TorrentSupport } = require('./src/torrents');
 
 // The public build ships without an app key, so it keeps its own data folder: it can sit next
 // to the personal build without sharing settings, login or index. This must run BEFORE the
@@ -15,7 +16,8 @@ const atualizacao = require('./src/atualizacao');
 const VARIANTE = require('./package.json').variant;
 if (VARIANTE === 'public') app.setPath('userData', app.getPath('userData') + '-public');
 
-if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+// "--quit" (the Stop shortcut) asks the running copy to close; the lock hands the argument over to it.
+if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) { app.quit(); process.exit(0); }
 
 // Versão portátil: guarda tudo ao lado do .exe
 const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
@@ -105,9 +107,11 @@ function saveConfig(cfg) {
 let win = null;
 let tray = null;
 let engine = null;
+let torrents = null;
 let quitting = false;
 let config = {};
 
+function sendTorrents(s) { if (s && win && !win.isDestroyed() && win.isVisible()) win.webContents.send('torrents', s); }
 function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
 
 function createWindow() {
@@ -132,8 +136,9 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 700));
       }
       fs.writeFileSync(process.env.TELEDISCO_SHOT, (await win.webContents.capturePage()).toPNG());
+      if (process.env.TELEDISCO_SHOT_WAIT) return quitApp(); // the drive is mounted by now: close it properly
       quitting = true; app.exit(0);
-    }, 2500));
+    }, Number(process.env.TELEDISCO_SHOT_WAIT) || 2500));
   }
   win.on('close', (e) => {
     if (quitting) return;
@@ -154,6 +159,9 @@ function updateTray(state) {
     { label: 'Open Tele2Drive', click: () => { win.show(); win.focus(); } },
     m ? { label: `Open drive ${m.letter}:`, click: () => shell.openPath(`${m.letter}:\\`) } : { label: 'Mount drive', enabled: state && state.status === 'conectado', click: () => doMount() },
     m ? { label: 'Unmount', click: () => engine.unmount() } : { type: 'separator' },
+    ...(torrents && torrents.state ? [{ type: 'separator' }, torrents.state.settings.paused
+      ? { label: 'Возобновить поддержку раздач', click: () => torrents.call('set', { paused: false }).catch(() => {}) }
+      : { label: 'Приостановить поддержку раздач', click: () => torrents.call('set', { paused: true }).catch(() => {}) }] : []),
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp() },
   ]));
@@ -192,12 +200,13 @@ async function doMount(letter) {
 }
 
 async function quitApp() {
-  const busy = engine && engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando' || a.type === 'recebendo');
+  const busy = engine && engine.server && [...engine.server.active.values()].some((a) => (a.type === 'enviando' || a.type === 'recebendo') && !String(a.path || '').startsWith('/Torrents/')); // torrents resume by themselves
   if (busy) {
     const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Wait', 'Quit anyway'], defaultId: 0, cancelId: 0, title: 'Upload in progress', message: 'Files are being sent to Telegram right now. If you quit, those copies are interrupted and Windows will warn that they did not finish: just copy them again later.' });
     if (r.response === 0) return;
   }
   quitting = true;
+  if (torrents) await torrents.stop();
   try { await engine.shutdown(); } catch {}
   app.quit();
 }
@@ -209,10 +218,22 @@ app.whenReady().then(async () => {
     dataDir, rclonePath, config,
     saveConfig: (c) => { config = c; saveConfig(c); },
     log: (line) => { console.log(line); registrar(line); },
-    onState: (s) => { send('estado', s); updateTray(s); },
+    onState: (s) => { send('estado', s); if (torrents) torrents.setDrive(s); updateTray(s); },
   });
   // depois de qualquer login (QR, telefone ou reconexão) monta a unidade sozinho
   engine.onLoggedIn = () => { if (config.autoMount !== false) doMount().then(() => engine.refreshLetters()).catch(() => {}); };
+  const importar = process.argv.find((a) => a.startsWith('--import-torrents='));
+  let pausado = null;
+  torrents = new TorrentSupport({
+    dir: path.join(dataDir, 'torrents'),
+    importDir: importar ? importar.slice(importar.indexOf('=') + 1) : null,
+    log: (t) => engine.log(t),
+    onState: (s) => {
+      sendTorrents(s);
+      if (s.settings.paused !== pausado) { pausado = s.settings.paused; updateTray(engine.state()); }
+    },
+  });
+  torrents.start();
   createWindow();
   tray = new Tray(nativeImage.createFromPath(iconPath));
   tray.on('click', () => { win.show(); win.focus(); });
@@ -226,7 +247,9 @@ app.whenReady().then(async () => {
   engine.refreshLetters();
 });
 
-app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
+app.on('second-instance', (_e, argv) => {
+  if (argv.includes('--quit')) { quitApp(); return; }
+  if (win) { win.show(); win.focus(); } });
 app.on('before-quit', (e) => { if (!quitting) { e.preventDefault(); quitApp(); } });
 
 // ---------- IPC (só invoke; o renderer não tem Node) ----------
@@ -268,6 +291,17 @@ ipcMain.handle('instalarWinfsp', wrap(async () => {
   return true;
 }));
 ipcMain.handle('abrirUnidade', wrap(() => { if (engine.mounter.letter) shell.openPath(`${engine.mounter.letter}:\\`); }));
+const TORRENT_COMMANDS = new Set(['preview', 'add', 'pauseItem', 'top', 'remove', 'set', 'allowMetered', 'trustNetwork', 'checkHealth']);
+ipcMain.handle('torrents', wrap(async (cmd, arg) => {
+  if (cmd === 'state') return torrents.state;
+  if (cmd === 'restore') {
+    const r = await dialog.showOpenDialog(win, { title: 'Куда сохранить файлы раздачи', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return torrents.call('restore', { hash: String(arg && arg.hash), out: r.filePaths[0] });
+  }
+  if (!TORRENT_COMMANDS.has(cmd)) throw new Error('Unknown command');
+  return torrents.call(cmd, arg);
+}));
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
 ipcMain.handle('conversas', wrap(() => engine.listarConversas()));
@@ -281,7 +315,8 @@ ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
 ipcMain.handle('validarChaveApi', wrap((id, hash) => validarChave(id, hash)));
 ipcMain.handle('salvarChaveApi', wrap((id, hash) => engine.setApiKey(id, hash)));
 ipcMain.handle('limparChaveApi', wrap(() => engine.clearApiKey()));
-const LOGIN_ITEM = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--oculto'] };
+// run from source, electron.exe also needs to be told which app to open
+const LOGIN_ITEM = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? ['--oculto'] : [`"${app.getAppPath()}"`, '--oculto'] };
 ipcMain.handle('opcoes', wrap(() => ({
   autoMount: config.autoMount !== false,
   autoStart: app.getLoginItemSettings(LOGIN_ITEM).openAtLogin,
