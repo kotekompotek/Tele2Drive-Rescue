@@ -56,8 +56,11 @@ const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
   // 2) montagem real
   const letter = (await freeLetters()).reverse()[0];
   const mounter = new Mounter({ rclonePath: path.join(__dirname, '..', 'vendor', 'rclone.exe'), cacheDir: path.join(base, 'cache'), log: (...a) => console.log(...a) });
+  const sobra = path.join(base, 'cache', 'tmp', 'rclone-spool123');
+  fs.mkdirSync(path.dirname(sobra), { recursive: true }); fs.writeFileSync(sobra, 'x');
   const m = await mounter.mount({ letter, port, token, label: 'TeleDiscoTeste', cacheSizeGB: 1 });
   console.log('montado', m);
+  assert.ok(!fs.existsSync(sobra), 'buffer left by an interrupted upload must be removed');
   try {
     const root = `${letter}:\\`;
     const ls = await fsp.readdir(root);

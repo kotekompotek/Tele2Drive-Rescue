@@ -53,6 +53,7 @@ export class Manager {
     this.settings = { ...DEFAULTS, ...(await readJson(this._file('settings'), {})) }
     this.stats = { ...this.stats, ...(await readJson(this._file('stats'), {})) }
     this.health = { ...this.health, ...(await readJson(this._file('health'), {})) }
+    if (!Object.keys(this.health.by).length) this.health.at = 0 // nothing known yet: ask right away
     for (const item of await readJson(this._file('list'), [])) this.entries.push(await this._entry(item))
     this.timer = setInterval(() => this._tick(), 1000)
   }

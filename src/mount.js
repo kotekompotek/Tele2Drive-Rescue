@@ -105,6 +105,10 @@ class Mounter {
     // folder on C:, which can hold gigabytes during large copies. Keep it next to the cache.
     const tmpRclone = path.join(this.cacheDir, 'tmp');
     fs.mkdirSync(tmpRclone, { recursive: true });
+    // rclone is stopped by force, so uploads cut short leave their buffers behind. None is in use now.
+    for (const n of await fs.promises.readdir(tmpRclone)) {
+      if (/^rclone-spool\d+$/.test(n)) await fs.promises.rm(path.join(tmpRclone, n), { force: true }).catch(() => {});
+    }
     const args = [
       'mount', ':webdav:', `${letter}:`,
       `--webdav-url=http://127.0.0.1:${port}/`,
