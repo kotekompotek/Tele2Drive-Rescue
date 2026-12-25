@@ -67,9 +67,11 @@ function renderStatus(s) {
     kind = s.reason === 'user' || s.reason === 'checking' ? '' : 'alerta';
   } else {
     const loading = s.items.filter((i) => i.status === 'downloading').length;
-    const seeding = s.items.filter((i) => i.status === 'seeding').length;
+    const seeding = s.items.filter(SHOW.seeding).length;
+    const queue = s.items.filter(SHOW.queue).length;
+    const waiting = s.items.filter((i) => i.status === 'waiting').length;
     detail = s.items.length
-      ? `Раздаём: ${seeding} · загружаем: ${loading} · скорость загрузки ${speed(s.totals.down)}${s.allowed ? ' · лимитная сеть разрешена до её смены' : ''}`
+      ? `Раздаём: ${seeding} · загружаем: ${loading}${queue ? ` · в очереди: ${queue}${waiting ? ` (без источников: ${waiting})` : ''}` : ''} · скорость загрузки ${speed(s.totals.down)}${s.allowed ? ' · лимитная сеть разрешена до её смены' : ''}`
       : 'Добавьте первую раздачу, которой нужна помощь.';
   }
   box.className = 'tor-estado ' + kind;
@@ -126,15 +128,16 @@ function renderContribution(s) {
 }
 
 // ---------- list ----------
-const STATUS = { downloading: 'Загружается', checking: 'Проверяем копию', seeding: 'Раздаётся', ready: 'Сохранена', queued: 'В очереди', paused: 'Пауза', error: 'Не получилось' };
+const STATUS = { downloading: 'Загружается', checking: 'Проверяем копию', seeding: 'Раздаётся', sharing: 'В очереди, отдаёт готовые части', ready: 'Сохранена', queued: 'В очереди', waiting: 'Ждём источники', paused: 'Пауза', error: 'Не получилось' };
 const SHOW = {
   all: () => true,
   active: (i) => i.status === 'downloading' || i.status === 'checking',
-  seeding: (i) => i.complete && i.status === 'seeding',
+  seeding: (i) => i.status === 'seeding' || i.status === 'sharing',
+  queue: (i) => ['queued', 'sharing', 'waiting'].includes(i.status),
   rare: (i) => i.seeds !== null && i.seeds <= 2,
   stopped: (i) => i.status === 'paused' || i.status === 'error',
 };
-const EMPTY = { all: 'Список пуст. Нажмите «Добавить раздачи» и вставьте magnet-ссылки.', active: 'Сейчас ничего не загружается.', seeding: 'Сейчас ничего не раздаётся.', rare: 'Раздач под угрозой в списке нет.', stopped: 'Остановленных раздач нет.' };
+const EMPTY = { all: 'Список пуст. Нажмите «Добавить раздачи» и вставьте magnet-ссылки.', active: 'Сейчас ничего не загружается.', seeding: 'Сейчас ничего не раздаётся.', queue: 'Очередь пуста.', rare: 'Раздач под угрозой в списке нет.', stopped: 'Остановленных раздач нет.' };
 
 function makeRow(hash) {
   const el = document.createElement('div');
@@ -178,7 +181,7 @@ function renderList(s) {
     const pct = i.bytes ? Math.min(100, (100 * i.stored) / i.bytes) : 0;
     r.bar.style.width = `${i.complete ? 100 : pct}%`;
     r.st.className = 'st ' + i.status;
-    text(r.st, i.error ? i.error : i.status === 'downloading' && !i.peers ? 'Ищем источники' : STATUS[i.status] || '');
+    text(r.st, i.error && i.status !== 'sharing' ? i.error : i.status === 'downloading' && !i.peers ? 'Ищем источники' : STATUS[i.status] || '');
     text(r.sz, i.complete ? size(i.bytes) : i.bytes ? `${size(i.stored)} из ${size(i.bytes)} · ${num(pct, 1)}%` : 'размер пока неизвестен');
     text(r.sp, i.down > 1 && !i.complete ? `↓ ${speed(i.down)} · источников: ${i.peers}` : i.up > 1 ? `↑ ${speed(i.up)}` : '');
     text(r.up, i.uploaded ? `отдано ${size(i.uploaded)}` : '');

@@ -53,6 +53,13 @@ app.whenReady().then(async () => {
     await new Promise((r) => setTimeout(r, 200));
     const calls = (await js(`window.api.__chamadas()`)).filter((c) => c.canal === 'torrents').map((c) => c.args);
     assert.deepEqual(calls, [['set', { paused: true }], ['remove', { hash: '0'.repeat(40) }]]);
+    // hundreds of rows must stay quick
+    const many = sample(); many.items = [...Array(500)].map((_, i) => ({ ...many.items[i % 8], hash: 'f' + String(i).padStart(39, '0'), status: ['seeding', 'sharing', 'waiting', 'queued'][i % 4] }));
+    await show(many);
+    const ms = await js(`(() => { const s = ${JSON.stringify(many)}; const t = performance.now(); for (let i = 0; i < 10; i++) { s.items.forEach((x) => { x.up = 1000 * i + 5; }); window.api.__torrents(s); } document.body.offsetHeight; return (performance.now() - t) / 10; })()`);
+    assert.equal(await count(), 500);
+    console.log('500 rows:', ms.toFixed(0), 'ms per update');
+    assert.ok(ms < 200);
     // metered network
     const m = sample({ running: false, reason: 'metered', net: { state: 'metered', name: 'Wi-Fi' } });
     m.items.forEach((i) => { i.up = i.down = 0; if (i.status === 'downloading' || i.status === 'checking') i.status = 'queued'; if (i.status === 'seeding') i.status = 'ready'; });

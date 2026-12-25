@@ -12,6 +12,11 @@ const TRACKERS = ['udp://tracker.opentrackr.org:1337/announce', 'udp://open.stea
 const DEFAULTS = { paused: false, meteredStop: true, trusted: [], parallel: 3, uploadKB: 0, downloadKB: 0 }
 const LIMITS = { parallel: [1, 5], uploadKB: [0, 1e6], downloadKB: [0, 1e6] }
 const RETRY = 10 * 60 * 1000
+const RETRY_MAX = 3 * 60 * 60 * 1000
+const OPENING = 4 // stored torrents opened at the same time
+const CONNS = 400 // connections for the whole list, shared between the open torrents
+const SLICE = 15 * 60 * 1000 // how often the speed of a download is judged
+const SLOW = 40 * 1024 // bytes per second
 const HEALTH_EVERY = 30 * 60 * 1000
 
 const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -95,10 +100,11 @@ export class Manager {
   }
 
   async _entry (item) {
-    const e = { item, job: null, task: null, error: '', retryAt: 0 }
+    const e = { item, job: null, task: null, error: '', retryAt: 0, tries: 0, loading: false }
     e.job = await new Job({
-      ...this.jobOpts, client: null, item, driveRoot: '', stateDir: this.stateDir, log: this.log,
-      onUpload: (n) => this._count('up', n, item.hash), onDownload: (n) => this._count('down', n)
+      ...this.jobOpts, client: null, item, trackers: this.trackers, driveRoot: '', stateDir: this.stateDir, log: this.log,
+      onUpload: (n) => this._count('up', n, item.hash), onDownload: (n) => this._count('down', n),
+      onPart: (n) => this._part(e, n)
     }).load()
     return e
   }
@@ -150,7 +156,7 @@ export class Manager {
       this.log('Torrents: client error:', e.message)
       if (this.client) this._stop().then(() => setTimeout(() => this.sync(), 5000))
     })
-    for (const e of this.entries) { e.retryAt = 0; e.error = '' }
+    for (const e of this.entries) { e.retryAt = 0; e.tries = 0; e.shareAt = 0; e.error = ''; e.waiting = false }
     this.log('Torrents: started')
     this._pump()
   }
@@ -169,37 +175,85 @@ export class Manager {
     if (e.task) await e.task
   }
 
+  // Smaller comes first: chosen by hand, already begun, then the rarest that somebody can still give us.
+  _rank (e) {
+    const h = this.health.by[e.item.hash]
+    const alive = e.job.webSeeds || (h && h.seeds > 0)
+    return [-(e.item.first || 0), e.job.state.files.length ? 0 : 1, alive ? 0 : h ? 2 : 1, h ? h.seeds : 0, e.job.bytes || Infinity]
+  }
+
+  _queue () {
+    const now = Date.now()
+    return this.entries
+      .filter((e) => !e.job.state.complete && !e.loading && !e.busy && !e.item.paused && e.retryAt <= now && !(e.task && !e.sharing))
+      .map((e) => [this._rank(e), e])
+      .sort(([a], [b]) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return 0 })
+      .map(([, e]) => e)
+  }
+
   _pump () {
     if (!this.client) return
     const now = Date.now()
-    let loading = this.entries.filter((e) => e.task && !e.job.state.complete).length
-    let opening = this.entries.filter((e) => e.task && e.job.state.complete).length
-    for (const e of this.entries) {
-      if (e.task || e.busy || e.item.paused || e.job.phase === 'seeding' || e.retryAt > now) continue
-      if (e.job.state.complete) { if (opening < 2) { opening++; this._work(e) } } else if (loading < this.settings.parallel) { loading++; this._work(e) }
+    let free = this.settings.parallel - this.entries.filter((e) => e.loading).length
+    if (free > 0) {
+      for (const e of this._queue()) {
+        if (free <= 0) break
+        if (e.task) continue // is just being opened for sharing
+        free--
+        this._work(e, 'load')
+      }
     }
+    let opening = this.entries.filter((e) => e.task && !e.loading).length
+    for (const e of this.entries) {
+      if (opening >= OPENING) break
+      if (e.task || e.busy || e.item.paused || e.job.phase) continue
+      if (e.job.state.complete ? e.retryAt <= now : e.job.state.files.length && !((e.shareAt || 0) > now)) { opening++; this._work(e, e.job.state.complete ? 'seed' : 'share') }
+    }
+    const open = this.entries.filter((e) => e.job.torrent).length
+    if (!this.clientOpts.maxConns) this.client.maxConns = Math.max(6, Math.min(30, Math.floor(CONNS / Math.max(1, open))))
   }
 
-  _work (e) {
+  // Called after every stored part. True: this download crawls while others wait, so let them go first.
+  _part (e, bytes) {
+    e.tries = 0
+    const s = e.slice
+    s.bytes += bytes
+    const ms = Date.now() - s.at
+    if (ms < SLICE) return false
+    const slow = s.bytes / (ms / 1000) < SLOW
+    e.slice = { at: Date.now(), bytes: 0 }
+    return slow && this._queue().some((x) => this._rank(x)[2] === 0)
+  }
+
+  _work (e, mode) {
     const client = this.client
-    e.error = ''
+    e.loading = mode === 'load'
+    e.sharing = mode === 'share'
+    if (mode !== 'share') { e.error = ''; e.waiting = false }
+    e.slice = { at: Date.now(), bytes: 0 }
     e.job.stopped = false
     e.job.client = client
     e.job.driveRoot = path.join(this.root, e.item.hash.slice(0, 8))
     e.task = (async () => {
       try {
+        if (mode === 'share') return await e.job.share()
+        if (e.job.phase === 'sharing') { e.job.phase = ''; await e.job._remove() }
         if (!e.job.state.complete) await e.job.download()
+        e.loading = false // the slot is free as soon as everything is stored
+        if (mode === 'load' && this.client === client) this._pump()
         if (!e.job.stopped) await e.job.seed()
       } catch (err) {
         await e.job._remove()
-        if (!e.job.stopped) {
-          e.error = err.message
-          if (err.code === 'MISSING') { e.missing = true; e.item.paused = true; this._saveList() }
-          e.retryAt = Date.now() + RETRY
-          this.log(`Torrents: ${e.item.name}: ${err.message}`)
-        }
+        if (e.job.stopped) return
+        if (mode === 'share') { e.shareAt = Date.now() + RETRY; this.log(`Torrents: ${e.item.name}: ${err.message}`); return }
+        e.error = err.message
+        if (err.code === 'MISSING') { e.missing = true; e.item.paused = true; this._saveList() }
+        e.waiting = err.code === 'IDLE'
+        // nobody to download from: ask less and less often, up to every three hours
+        e.retryAt = Date.now() + (e.waiting ? Math.min(RETRY_MAX, RETRY * 2 ** Math.min(5, e.tries++)) : RETRY)
+        if (!e.waiting) this.log(`Torrents: ${e.item.name}: ${err.message}`)
       }
-    })().finally(() => { e.task = null; if (this.client === client) this._pump() })
+    })().finally(() => { e.task = null; e.loading = false; e.sharing = false; if (this.client === client) this._pump() })
   }
 
   _tick () {
@@ -245,6 +299,10 @@ export class Manager {
         b.seeds = Math.max(b.seeds, v.seeds)
         b.leech = Math.max(b.leech, v.leech)
       }
+    }
+    for (const e of this.entries) { // a source came back: do not wait for the long retry
+      const was = this.health.by[e.item.hash]
+      if (e.waiting && best[e.item.hash] && best[e.item.hash].seeds > (was ? was.seeds : 0)) e.retryAt = 0
     }
     Object.assign(this.health.by, best)
     if (!Object.keys(best).length) { // nobody answered: ask again in a minute, not in half an hour
@@ -310,6 +368,7 @@ export class Manager {
     e.error = ''
     if (!paused && e.missing) { e.missing = false; await e.job._reset() }
     e.retryAt = 0
+    e.tries = 0
     await this._saveList()
     if (paused) await this._halt(e)
     this._pump()
@@ -319,8 +378,18 @@ export class Manager {
     const e = this._find(hash)
     this.entries = [e, ...this.entries.filter((x) => x !== e)]
     e.item.own = true
+    e.item.first = Date.now()
     e.retryAt = 0
     await this._saveList()
+    const active = this.entries.filter((x) => x.loading)
+    if (this.client && !e.loading && !e.item.paused && !e.job.state.complete && active.length >= this.settings.parallel) {
+      // make room now: the least urgent download goes back to the queue and keeps its stored parts
+      const least = active.sort((a, b) => (a.item.first || 0) - (b.item.first || 0))[0]
+      least.busy = true
+      await this._halt(least)
+      this._pump()
+      least.busy = false
+    }
     this._pump()
   }
 
@@ -374,7 +443,7 @@ export class Manager {
     if (e.item.paused) return 'paused'
     if (!this.client) return e.job.state.complete ? 'ready' : 'queued'
     if (e.job.phase) return e.job.phase
-    if (e.error) return 'error'
+    if (e.error) return e.waiting ? 'waiting' : 'error'
     return e.job.state.complete ? 'ready' : 'queued'
   }
 

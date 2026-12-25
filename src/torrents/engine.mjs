@@ -50,9 +50,11 @@ export async function restore ({ meta, blockMB, driveRoot, out }) {
   return p.files.length
 }
 
+const idle = (text) => Object.assign(new Error(text), { code: 'IDLE' })
+
 export class Job {
-  constructor ({ client, item, driveRoot, stateDir, windowMB = 32, blockMB = 32, stallMs = 30 * 60 * 1000, metaMs = 5 * 60 * 1000, log = console.log, addOpts = {}, onUpload = () => {}, onDownload = () => {} }) {
-    Object.assign(this, { client, item, driveRoot, windowMB, blockMB, stallMs, metaMs, log, addOpts, onUpload, onDownload })
+  constructor ({ client, item, driveRoot, stateDir, windowMB = 32, blockMB = 32, stallMs = 30 * 60 * 1000, metaMs = 90 * 1000, idleMs = 2 * 60 * 1000, log = console.log, addOpts = {}, onUpload = () => {}, onDownload = () => {}, onPart = () => false, trackers = [] }) {
+    Object.assign(this, { client, item, driveRoot, windowMB, blockMB, stallMs, metaMs, idleMs, log, addOpts, onUpload, onDownload, onPart, trackers })
     this.stateFile = path.join(stateDir, item.hash + '.json')
     this.torrentFile = path.join(stateDir, item.hash + '.torrent')
     this.state = this._fresh()
@@ -63,12 +65,15 @@ export class Job {
     this.stopped = false
     this.abort = null
     this.phase = ''
+    this.webSeeds = /[?&]ws=/.test(item.magnet || '')
   }
 
   async _measure () {
     if (!this.meta) return
     const p = await parseTorrent(this.meta)
     this.bytes = p.length
+    this.private = !!p.private
+    this.webSeeds = this.webSeeds || !!(p.urlList && p.urlList.length)
     const done = new Set(this.state.files)
     this.stored = this.state.complete ? p.length : toBlocks(p.files, this.blockMB * MB).reduce((a, f, i) => a + (done.has(i) ? f.length : 0), 0)
   }
@@ -85,6 +90,10 @@ export class Job {
     await this._measure()
     return this
   }
+
+  // Many torrents name a single tracker, while people look for them on the common ones: be found there too.
+  // Private torrents stay with their own tracker.
+  _announce () { return this.private ? {} : { announce: [...(this.addOpts.announce || []), ...this.trackers] } }
 
   _id () { return this.meta || this.item.magnet }
 
@@ -124,7 +133,9 @@ export class Job {
         const job = this
         const timer = setInterval(() => {
           const t = this.torrent
-          if (t && !t.metadata && Date.now() - last > this.metaMs) return finish(new Error('Нет источников: не удалось получить описание раздачи'))
+          if (t && !t.metadata && Date.now() - last > this.metaMs) return finish(idle('Ждём источники: пока никто не отдаёт описание раздачи'))
+          // the writer has nothing to write and nothing arrives: free the slot for another torrent
+          if (t && t.metadata && store && !store.running && Date.now() - last > this.idleMs) return finish(idle('Ждём источники: нужных частей сейчас ни у кого нет'))
           if (Date.now() - last > this.stallMs) finish(new Error('Нет прогресса: источники недоступны или диск не отвечает'))
         }, 1000)
         const finish = (err) => { clearInterval(timer); this.abort = null; err ? reject(err) : resolve() }
@@ -154,6 +165,7 @@ export class Job {
                 job.state.files = [...store.done]
                 await writeJson(job.stateFile, job.state)
                 if (store.fileIndex >= store.files.length) finish()
+                else if (job.onPart(f.length)) finish(idle('Источники очень медленные, уступаем очередь'))
               }
             })
             store = this
@@ -161,7 +173,7 @@ export class Job {
           }
         }
         this.torrent = this.client.add(this._id(), {
-          ...this.addOpts, store: Store, storeCacheSlots: 0, deselect: true, strategy: 'sequential', uploads: 4, bitfield
+          ...this.addOpts, ...this._announce(), store: Store, storeCacheSlots: 0, deselect: true, strategy: 'sequential', uploads: 4, bitfield
         })
         this.torrent.on('error', finish)
         this._count()
@@ -213,6 +225,30 @@ export class Job {
     this.torrent.on('download', (n) => this.onDownload(n))
   }
 
+  // While waiting for a download slot: give away the parts that are already on the drive, ask for nothing.
+  async share () {
+    const job = this
+    const bitfield = await this._bitfield()
+    if (!bitfield || this.stopped) return
+    class Store extends DriveStore {
+      constructor (len, o) {
+        super(len, { ...o, files: toBlocks(o.files, job.blockMB * MB), cache, cacheKey: job.item.hash, driveRoot: job.driveRoot, doneFiles: job.state.files })
+      }
+    }
+    await this._open(this.meta, { store: Store, deselect: true, bitfield, uploads: 4 })
+    this.phase = 'sharing'
+  }
+
+  _open (id, opts) {
+    return new Promise((resolve, reject) => {
+      this.torrent = this.client.add(id, { ...this.addOpts, ...this._announce(), ...opts, storeCacheSlots: 0 })
+      this.abort = () => reject(new Error('Stopped'))
+      this.torrent.on('error', (e) => { this.phase = ''; reject(e) })
+      this.torrent.once('ready', resolve)
+      this._count()
+    }).finally(() => { this.abort = null })
+  }
+
   async seed () {
     const job = this
     // the copy may have been deleted from the drive by hand
@@ -230,16 +266,7 @@ export class Job {
         super(len, { ...o, files, cache, cacheKey: job.item.hash, driveRoot: job.driveRoot, doneFiles: files.map((_, i) => i) })
       }
     }
-    await new Promise((resolve, reject) => {
-      this.torrent = this.client.add(this.meta, {
-        ...this.addOpts, store: Store, skipVerify: true, uploads: 6, storeCacheSlots: 0
-      })
-      this.abort = () => reject(new Error('Stopped'))
-      this.torrent.on('error', (e) => { this.phase = ''; reject(e) })
-      this.torrent.once('ready', resolve)
-      this._count()
-    })
-    this.abort = null
+    await this._open(this.meta, { store: Store, skipVerify: true, uploads: 6 })
     this.phase = 'seeding'
   }
 

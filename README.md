@@ -41,6 +41,8 @@ straight from there, without keeping the content on the PC's own disk.
 
 - **Stored in blocks.** Content goes to the drive in 32 MB blocks, so an interrupted transfer continues
   from the last finished block. Pieces are read back from Telegram only when a peer asks for them.
+- **Hundreds of torrents.** A torrent nobody can supply frees its slot quickly and is retried later, partly
+  stored ones give away what they have while they wait, and the rarest ones with a live source go first.
 - **Batch adding.** Paste any number of magnet links, or drop `.torrent` and `.txt` files.
 - **Contribution statistics.** Uploaded total, a 14-day chart, data preserved, seeder counts from trackers.
 - **Metered networks.** All torrent traffic stops by default on connections Windows marks as metered.
