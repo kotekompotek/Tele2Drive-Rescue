@@ -108,6 +108,7 @@ let win = null;
 let tray = null;
 let engine = null;
 let torrents = null;
+let reabrir = false;
 let quitting = false;
 let config = {};
 
@@ -248,7 +249,9 @@ app.whenReady().then(async () => {
 });
 
 app.on('second-instance', (_e, argv) => {
-  if (argv.includes('--quit')) { quitApp(); return; }
+  if (argv.includes('--quit')) { if (!quitting) quitApp(); return; }
+  // started again while still closing: open anew once this copy is gone
+  if (quitting) { if (!reabrir) { reabrir = true; app.relaunch(); } return; }
   if (win) { win.show(); win.focus(); } });
 app.on('before-quit', (e) => { if (!quitting) { e.preventDefault(); quitApp(); } });
 

@@ -818,9 +818,13 @@ class Engine {
     this._pararTimers();
     this.miniaturas.parar();
     await this.mounter.unmount().catch(() => {});
-    if (this.index.rev && this._backupTimer) { clearTimeout(this._backupTimer); this._backupTimer = null; await this.backupNow().catch(() => {}); }
+    // Local copy first: nothing below may keep the app from closing. A copy to Telegram that does not
+    // answer in time is simply sent after the next change.
+    const limite = (p, ms) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t)); };
     try { this.index.saveNow(); } catch {}
-    if (this.server) { await this.server.close(); this.server = null; }
+    if (this.index.rev && this._backupTimer) { clearTimeout(this._backupTimer); this._backupTimer = null; await limite(this.backupNow().catch(() => {}), 15000); }
+    try { this.index.saveNow(); } catch {}
+    if (this.server) { await limite(this.server.close(), 3000); this.server = null; }
     if (this.status === 'montado') this.status = 'conectado';
   }
 }
